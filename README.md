@@ -72,7 +72,7 @@ Tested on 20 Dec 2026 with the published workflow. Four emails, subject "Invoice
 | 1-invoice-lagosdent.pdf | Ready to pay | Ready to pay | none | none |
 | 2-invoice-mainland-wrong-total.pdf | Needs review | Needs review | Subtotal + tax is 79550, not the total 84550 | 1 |
 | 3-price-list-not-an-invoice.pdf | Not an invoice | Not an invoice | none | none |
-| 4-scanned-invoice-no-text.pdf | Needs review | Needs review | No readable text in the PDF (probably a scan) | 1 |
+| 4-scanned-invoice-no-text.pdf | Needs review | Needs review, no readable text, all fields blank. | No readable text in the PDF (probably a scan) | 1 |
 | File 1 sent to the normal address | Not processed | Not processed | | none |
 
 Details:
@@ -80,11 +80,11 @@ Details:
 - **LagosDent** (file 1): LagosDent Supplies Ltd, LDS-1043, 2026-12-15, due 2027-01-14, subtotal 99000, VAT 7425, total 106425, 3 line items. All checks passed.
 - **Mainland** (file 2): the invoice prints a subtotal of NGN 74,000.00, VAT of NGN 5,550.00 and a total due of NGN 84,550.00, which is NGN 5,000 more than subtotal + VAT. The AI copied the total as 84550, exactly as printed, and the code flagged it.
 - **Price list** (file 3): the AI marked it `is_invoice: false`, so it was logged as Not an invoice with no alert.
-- **Scan** (file 4): the PDF has no text layer, so the code flagged it before trusting anything else.
+- **Scan** (file 4, re-tested with a new email after the fix below): Needs review, no readable text, all fields blank. The alert fell back to the file name in its subject because the supplier is blank.
 
-### Known limit found in testing
+### Found in testing
 
-For the scanned PDF the extracted text was empty, but the AI still returned a made-up invoice (supplier "ABC Supplies Ltd", invoice INV-123456, dated 2023, total 15750). The status and issue were right, because the code checks the text length first. But the made-up supplier, number, dates and amounts were still written to the sheet row and appeared in the alert subject and body. The real scan is from a different supplier. A fix would be to skip the AI step when the PDF has no text, or to blank the AI fields when the status is a scan.
+On a scan with no readable text, the AI still invented a complete invoice (supplier, number, dates, amounts). The code now ignores the AI's output whenever the PDF has no text, so nothing made-up reaches the sheet or the alert.
 
 ## Screenshots
 
