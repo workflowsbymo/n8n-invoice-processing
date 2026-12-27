@@ -10,9 +10,9 @@
         -260
       ],
       "parameters": {
-        "content": "Supplier Invoice Processor: invoice PDF arrives by email → text extracted → AI reads the fields (copying numbers exactly) → code checks the maths and dates → logged as Ready to pay / Needs review / Not an invoice → manager alerted only when something's wrong.",
+        "content": "Supplier Invoice Processor: invoice PDFs arrive by email → each PDF is read on its own → AI copies the fields → code checks the maths, dates, duplicates and that every key value is really printed → logged as Ready to pay / Needs review / Not an invoice → manager alerted when anything is wrong or a step fails.",
         "height": 140,
-        "width": 1340,
+        "width": 2080,
         "color": 4
       }
     },
@@ -47,34 +47,39 @@
       "type": "n8n-nodes-base.extractFromFile",
       "typeVersion": 1,
       "position": [
-        220,
+        440,
         0
       ],
       "parameters": {
         "operation": "pdf",
-        "binaryPropertyName": "attachment_0",
+        "binaryPropertyName": "data",
         "options": {}
-      }
+      },
+      "onError": "continueRegularOutput"
     },
     {
       "name": "Read invoice",
       "type": "@n8n/n8n-nodes-langchain.chainLlm",
       "typeVersion": 1.5,
       "position": [
-        440,
+        660,
         0
       ],
       "parameters": {
         "promptType": "define",
-        "text": "=Read this document and extract invoice data.\nDocument text:\n{{ String($json.text || '').slice(0, 6000) }}\n\nReturn only JSON with these keys:\n{\"is_invoice\": true or false (false for price lists, quotes, receipts, newsletters or anything that is not a bill to pay),\n \"supplier\": \"...\", \"invoice_number\": \"...\", \"invoice_date\": \"YYYY-MM-DD\", \"due_date\": \"YYYY-MM-DD\", \"currency\": \"the 3-letter currency code shown in the document, for example USD, EUR or NGN\",\n \"subtotal\": number, \"tax\": number, \"total\": number,\n \"line_items\": [{\"description\": \"...\", \"qty\": number, \"unit_price\": number, \"amount\": number}]}\nCopy every number exactly as printed in the document. NEVER calculate, correct or round anything, even if the numbers don't add up. Use null for anything the document doesn't show."
-      }
+        "text": "=Read this document and extract invoice data.\nDocument text:\n{{ String($json.text || '').slice(0, 40000) }}\n\nReturn only JSON with these keys:\n{\"is_invoice\": true or false (false for price lists, quotes, receipts, newsletters or anything that is not a bill to pay),\n \"supplier\": \"...\", \"invoice_number\": \"...\", \"invoice_date\": \"YYYY-MM-DD\", \"due_date\": \"YYYY-MM-DD\", \"currency\": \"the 3-letter currency code shown in the document, for example USD, EUR or NGN\",\n \"subtotal\": number, \"tax\": number, \"total\": number,\n \"line_items\": [{\"description\": \"...\", \"qty\": number, \"unit_price\": number, \"amount\": number}]}\nCopy every number exactly as printed in the document. NEVER calculate, correct or round anything, even if the numbers don't add up. Use null for anything the document doesn't show."
+      },
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
     },
     {
       "name": "OpenAI Chat Model",
       "type": "@n8n/n8n-nodes-langchain.lmChatOpenAi",
       "typeVersion": 1.2,
       "position": [
-        440,
+        660,
         220
       ],
       "parameters": {
@@ -94,12 +99,11 @@
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        780,
+        1220,
         0
       ],
       "parameters": {
-        "mode": "runOnceForEachItem",
-        "jsCode": "// Check the AI's extraction with plain rules. The AI reads the document; code decides if it's safe to pay.\nconst src = $('Extract PDF text').item.json;\nconst fileName = $('New invoice email').item.binary?.attachment_0?.fileName || '';\nconst text = String(src.text || '');\nlet ai = {};\ntry { ai = JSON.parse(String($json.text || '').replace(/```json|```/g, '').trim()); } catch (e) { ai = {}; }\nconst num = (v) => (v === null || v === undefined || v === '' ? NaN : Number(String(v).replace(/[^0-9.-]/g, '')));\nconst near = (a, b) => Math.abs(a - b) <= 1; // allow NGN 1 rounding\nconst issues = [];\nlet status;\nif (text.trim().length < 50) ai = {}; // no text: ignore whatever the AI returned, it can only be invented\nif (text.trim().length < 50) {\n  status = 'Needs review';\n  issues.push('No readable text in the PDF (probably a scan)');\n} else if (ai.is_invoice !== true) {\n  status = 'Not an invoice';\n} else {\n  const items = Array.isArray(ai.line_items) ? ai.line_items : [];\n  const subtotal = num(ai.subtotal), tax = num(ai.tax), total = num(ai.total);\n  for (const k of ['supplier', 'invoice_number', 'invoice_date', 'due_date']) if (!ai[k]) issues.push(`Missing ${k.replace('_', ' ')}`);\n  if (Number.isNaN(total)) issues.push('Missing total');\n  items.forEach((it, i) => {\n    const q = num(it.qty), u = num(it.unit_price), a = num(it.amount);\n    if (![q, u, a].some(Number.isNaN) && !near(q * u, a)) issues.push(`Line ${i + 1}: ${q} x ${u} is not ${a}`);\n  });\n  if (!items.length) issues.push('No line items found');\n  const itemsSum = items.reduce((s, it) => s + (num(it.amount) || 0), 0);\n  if (items.length && !Number.isNaN(subtotal) && !near(itemsSum, subtotal)) issues.push(`Line items add up to ${itemsSum}, not the subtotal ${subtotal}`);\n  if (![subtotal, tax, total].some(Number.isNaN) && !near(subtotal + tax, total)) issues.push(`Subtotal + tax is ${subtotal + tax}, not the total ${total}`);\n  const d1 = Date.parse(ai.invoice_date), d2 = Date.parse(ai.due_date);\n  if (!Number.isNaN(d1) && !Number.isNaN(d2) && d2 < d1) issues.push('Due date is before the invoice date');\n  status = issues.length ? 'Needs review' : 'Ready to pay';\n}\nconst due = Date.parse(ai.due_date);\nreturn {\n  json: {\n    received_at: new Date().toISOString(),\n    file_name: fileName,\n    supplier: ai.supplier || '',\n    invoice_number: ai.invoice_number || '',\n    invoice_date: ai.invoice_date || '',\n    due_date: ai.due_date || '',\n    days_until_due: Number.isNaN(due) ? '' : Math.ceil((due - Date.now()) / 86400000),\n    currency: ai.currency || '',\n    subtotal: ai.subtotal ?? '',\n    tax: ai.tax ?? '',\n    total: ai.total ?? '',\n    line_items: (ai.line_items || []).map((it) => `${it.qty} x ${it.description} @ ${it.unit_price}`).join('; '),\n    status,\n    issues: issues.join('; '),\n  },\n};"
+        "jsCode": "// The AI reads the document; this code decides if it's safe to pay.\n// Anything that can't be proved goes to Needs review. Nothing fails silently.\nconst MAX_TEXT = 40000; // keep in step with the limit in \"Read invoice\"\nconst files = $('Split PDFs').all();\nconst docs = $('Extract PDF text').all();\nconst answers = $('Read invoice').all();\nconst past = $('Past invoices').all().map((r) => r.json);\n\nconst str = (v) => (v === null || v === undefined || typeof v === 'object' ? '' : String(v).trim());\nconst key = (v) => str(v).toLowerCase().replace(/[^\\p{L}\\p{N}]/gu, '');\nconst numKey = (v) => key(v).replace(/^0+/, '');\nconst near = (a, b) => Math.abs(a - b) <= 0.0201; // allow 2 cents of rounding\nconst money = (n) => String(Math.round(n * 100) / 100);\n\n// Reads 1,234.56 and 1.234,56. Returns NaN for anything unclear, never a guess.\nfunction num(v) {\n  if (typeof v === 'number') return Number.isFinite(v) ? v : NaN;\n  let s = str(v).replace(/[^0-9.,()-]/g, '');\n  if (!/\\d/.test(s)) return NaN;\n  const negative = /^\\(.*\\)$/.test(s) || s.startsWith('-') || s.endsWith('-');\n  s = s.replace(/[()-]/g, '');\n  if (/^\\d{1,3}(,\\d{3})+(\\.\\d+)?$/.test(s)) s = s.replace(/,/g, '');\n  else if (/^\\d{1,3}(\\.\\d{3})+,\\d+$/.test(s) || /^\\d{1,3}(\\.\\d{3}){2,}$/.test(s)) s = s.replace(/\\./g, '').replace(',', '.');\n  else if (/^\\d+,\\d{1,2}$/.test(s)) s = s.replace(',', '.');\n  if (!/^\\d+(\\.\\d+)?$/.test(s)) return NaN;\n  return negative ? -Number(s) : Number(s);\n}\n\n// Is this amount really printed in the document?\nfunction amountInText(n, text) {\n  const [whole, cents] = Math.abs(n).toFixed(2).split('.');\n  const group = (sep) => whole.replace(/\\B(?=(\\d{3})+(?!\\d))/g, sep);\n  const forms = [];\n  for (const w of [whole, group(','), group('.'), group(' '), group(\"'\")]) {\n    forms.push(w + '.' + cents, w + ',' + cents);\n    if (cents === '00') forms.push(w);\n    if (cents.endsWith('0') && cents !== '00') forms.push(w + '.' + cents[0], w + ',' + cents[0]);\n  }\n  const esc = (s) => s.replace(/[.*+?^${}()|[\\]\\\\]/g, '\\\\$&');\n  const flat = text.replace(/[\\u00a0\\u202f]/g, ' ');\n  return forms.some((f) => new RegExp('(?<![\\\\d.,])' + esc(f) + '(?!\\\\d|[.,]\\\\d)').test(flat));\n}\n\nfunction parseDate(v) {\n  const m = str(v).match(/^(\\d{4})-(\\d{2})-(\\d{2})$/);\n  if (!m) return NaN;\n  const d = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3]));\n  return d.getUTCMonth() === +m[2] - 1 && d.getUTCDate() === +m[3] ? d.getTime() : NaN;\n}\nconst MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];\nfunction dateInText(ms, text) {\n  const d = new Date(ms), y = d.getUTCFullYear(), m = d.getUTCMonth(), day = d.getUTCDate();\n  const has = (p) => new RegExp('(?<!\\\\d)(' + p + ')(?!\\\\d)', 'i').test(text);\n  return has(y + '|' + String(y).slice(2)) && has('0?' + day) && (has('0?' + (m + 1)) || new RegExp('\\\\b' + MONTHS[m], 'i').test(text));\n}\n\nconst seen = past.filter((r) => str(r.invoice_number) && str(r.status) !== 'Not an invoice')\n  .map((r) => ({ number: numKey(r.invoice_number), supplier: key(r.supplier), total: num(r.total) }));\nconst pastFailed = past.some((r) => r.error);\n\nreturn files.map((file, i) => {\n  const src = docs[i]?.json || {};\n  const answer = answers[i]?.json || {};\n  const text = str(src.text);\n  const issues = [];\n  let ai = {}, parsed = false;\n  try {\n    const j = JSON.parse(str(answer.text).replace(/```json|```/g, '').trim());\n    if (j && typeof j === 'object' && !Array.isArray(j)) { ai = j; parsed = true; }\n  } catch (e) { /* handled below */ }\n\n  const readable = text.length >= 50;\n  if (!readable) ai = {}; // no text: whatever the AI returned can only be invented\n  const items = (Array.isArray(ai.line_items) ? ai.line_items : []).filter((it) => it && typeof it === 'object');\n  // A subtotal or tax the AI worked out itself is ignored: only printed amounts count\n  const printed = (n) => (Number.isNaN(n) || !amountInText(n, text) ? NaN : n);\n  const subtotal = printed(num(ai.subtotal)), tax = printed(num(ai.tax)), total = num(ai.total);\n  const flag = str(ai.is_invoice).toLowerCase();\n  const issued = parseDate(ai.invoice_date), due = parseDate(ai.due_date);\n  let status;\n\n  if (src.error) {\n    issues.push('The PDF could not be opened (damaged or password-protected)');\n  } else if (!readable) {\n    issues.push('No readable text in the PDF (probably a scan)');\n  } else if (answer.error || !parsed) {\n    issues.push('The AI could not read this document, check it by hand');\n  } else if (/credit\\s+(note|memo)/i.test(text)) {\n    issues.push('This looks like a credit note, not a bill to pay');\n  } else if (flag !== 'true') {\n    const billSigns = /invoice\\s*(no\\b|num|#|id\\b)|(amount|total|balance)\\s+(is\\s+)?due/i.test(text);\n    if (flag !== 'false' || billSigns) issues.push(\"The AI said this isn't an invoice, but it has invoice details\");\n    else status = 'Not an invoice';\n  } else {\n    for (const k of ['supplier', 'invoice_number', 'invoice_date', 'due_date', 'currency']) if (!str(ai[k])) issues.push('Missing ' + k.replace('_', ' '));\n    if (Number.isNaN(total)) issues.push('Missing total');\n    else if (total <= 0) issues.push('Total is ' + total + ', not an amount to pay');\n\n    // Every key value must be printed in the document, or the AI made it up\n    if (str(ai.supplier) && !key(text).includes(key(ai.supplier))) issues.push(\"Supplier name isn't printed in the document\");\n    if (str(ai.invoice_number) && !key(text).includes(key(ai.invoice_number))) issues.push(\"Invoice number isn't printed in the document\");\n    if (!Number.isNaN(total) && !amountInText(total, text)) issues.push('Total ' + total + \" isn't printed in the document\");\n\n    // The maths\n    if (!items.length) issues.push('No line items found');\n    items.forEach((it, n) => {\n      const q = num(it.qty), u = num(it.unit_price), a = num(it.amount);\n      if (Number.isNaN(a)) issues.push('Line ' + (n + 1) + ': amount is missing');\n      else if (!Number.isNaN(q) && !Number.isNaN(u) && !near(q * u, a)) issues.push('Line ' + (n + 1) + ': ' + q + ' x ' + u + ' is not ' + a);\n    });\n    const itemsSum = items.reduce((s, it) => s + (num(it.amount) || 0), 0);\n    const taxOr0 = Number.isNaN(tax) ? 0 : tax;\n    if (!Number.isNaN(subtotal)) {\n      if (items.length && !near(itemsSum, subtotal)) issues.push('Line items add up to ' + money(itemsSum) + ', not the subtotal ' + subtotal);\n      if (!Number.isNaN(total) && !near(subtotal + taxOr0, total)) issues.push('Subtotal + tax is ' + money(subtotal + taxOr0) + ', not the total ' + total);\n    } else if (items.length && !Number.isNaN(total) && !near(itemsSum + taxOr0, total)) {\n      issues.push('Line items + tax add up to ' + money(itemsSum + taxOr0) + ', not the total ' + total);\n    }\n\n    // The dates\n    for (const [name, raw, ms] of [['Invoice date', ai.invoice_date, issued], ['Due date', ai.due_date, due]]) {\n      if (!str(raw)) continue;\n      if (Number.isNaN(ms)) issues.push(name + ' \"' + str(raw) + '\" is not a valid date');\n      else if (!dateInText(ms, text)) issues.push(name + ' ' + str(raw) + \" isn't printed in the document\");\n    }\n    if (due < issued) issues.push('Due date is before the invoice date');\n    if (issued > Date.now() + 86400000) issues.push('Invoice date is in the future');\n    if (issued < Date.now() - 365 * 86400000) issues.push('Invoice is more than a year old');\n\n    // Paid once only\n    const me = { number: numKey(ai.invoice_number), supplier: key(ai.supplier), total };\n    if (me.number) {\n      const twin = seen.some((p) => p.number === me.number && ((p.supplier && me.supplier && (p.supplier.includes(me.supplier) || me.supplier.includes(p.supplier))) || p.total === me.total));\n      if (twin) issues.push('Possible duplicate: this invoice number is already in the sheet');\n      if (pastFailed) issues.push('Could not check the sheet for duplicates');\n      seen.push(me);\n    }\n    if (text.length > MAX_TEXT) issues.push('Document is too long to read in full');\n  }\n  if (!status) status = issues.length ? 'Needs review' : 'Ready to pay';\n\n  return {\n    json: {\n      received_at: new Date().toISOString(),\n      file_name: str(file.json.file_name),\n      supplier: str(ai.supplier),\n      invoice_number: str(ai.invoice_number),\n      invoice_date: str(ai.invoice_date),\n      due_date: str(ai.due_date),\n      days_until_due: Number.isNaN(due) ? '' : Math.ceil((due - Date.now()) / 86400000),\n      currency: str(ai.currency),\n      subtotal: Number.isNaN(subtotal) ? '' : subtotal,\n      tax: Number.isNaN(tax) ? '' : tax,\n      total: Number.isNaN(total) ? '' : total,\n      line_items: items.map((it) => str(it.qty) + ' x ' + str(it.description) + ' @ ' + str(it.unit_price)).join('; '),\n      status,\n      issues: issues.join('; '),\n    },\n    pairedItem: { item: 0 },\n  };\n});"
       }
     },
     {
@@ -107,7 +111,7 @@
       "type": "n8n-nodes-base.googleSheets",
       "typeVersion": 4.5,
       "position": [
-        1000,
+        1440,
         0
       ],
       "parameters": {
@@ -259,15 +263,21 @@
           "attemptToConvertTypes": false,
           "convertFieldsToString": false
         },
-        "options": {}
-      }
+        "options": {
+          "cellFormat": "RAW"
+        }
+      },
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
     },
     {
       "name": "Needs review?",
       "type": "n8n-nodes-base.if",
       "typeVersion": 2.2,
       "position": [
-        1220,
+        1660,
         0
       ],
       "parameters": {
@@ -287,9 +297,18 @@
                 "type": "string",
                 "operation": "equals"
               }
+            },
+            {
+              "id": "ca4b21dd-8ef4-4a16-8aa0-1afd85112242",
+              "leftValue": "={{ $json.error ? 'yes' : 'no' }}",
+              "rightValue": "yes",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
             }
           ],
-          "combinator": "and"
+          "combinator": "or"
         },
         "options": {}
       }
@@ -299,18 +318,65 @@
       "type": "n8n-nodes-base.gmail",
       "typeVersion": 2.1,
       "position": [
-        1440,
+        1880,
         -20
       ],
       "parameters": {
         "sendTo": "YOUR_GMAIL_ADDRESS",
         "subject": "=Invoice needs review: {{ $('Check invoice').item.json.supplier || $('Check invoice').item.json.file_name }}",
         "emailType": "text",
-        "message": "=An invoice needs a human check before it's paid.\n\nFile: {{ $('Check invoice').item.json.file_name }}\nSupplier: {{ $('Check invoice').item.json.supplier }}\nInvoice: {{ $('Check invoice').item.json.invoice_number }}\nTotal on invoice: {{ $('Check invoice').item.json.currency }} {{ $('Check invoice').item.json.total }}\nProblem: {{ $('Check invoice').item.json.issues }}",
+        "message": "=An invoice needs a human check before it's paid.\n\nFile: {{ $('Check invoice').item.json.file_name }}\nSupplier: {{ $('Check invoice').item.json.supplier || 'not found' }}\nInvoice: {{ $('Check invoice').item.json.invoice_number || 'not found' }}\nTotal on invoice: {{ $('Check invoice').item.json.total === '' ? 'not found' : $('Check invoice').item.json.currency + ' ' + Number($('Check invoice').item.json.total).toFixed(2) }}\nProblem: {{ $('Check invoice').item.json.issues || 'None found in the invoice' }}{{ $json.error ? '. This could not be saved to the sheet, so log it by hand.' : '' }}",
         "options": {
           "appendAttribution": false
         }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    },
+    {
+      "name": "Split PDFs",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// One email can carry several PDFs. Make one item per PDF so none is skipped.\nconst out = [];\n$input.all().forEach((mail, i) => {\n  const pdfs = Object.values(mail.binary || {}).filter((b) => /pdf/i.test(b.mimeType || '') || /\\.pdf$/i.test(b.fileName || ''));\n  for (const b of pdfs) out.push({ json: { file_name: b.fileName || 'unnamed.pdf' }, binary: { data: b }, pairedItem: { item: i } });\n  if (!pdfs.length) out.push({ json: { file_name: '(no PDF found in the email)' }, pairedItem: { item: i } });\n});\nreturn out;"
       }
+    },
+    {
+      "name": "Past invoices",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1000,
+        0
+      ],
+      "parameters": {
+        "operation": "read",
+        "documentId": {
+          "__rl": true,
+          "value": "PASTE_YOUR_SHEET_URL",
+          "mode": "url"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "gid=0",
+          "mode": "list",
+          "cachedResultName": "Invoices",
+          "cachedResultUrl": "PASTE_YOUR_SHEET_URL"
+        },
+        "filtersUI": {},
+        "options": {}
+      },
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "executeOnce": true,
+      "alwaysOutputData": true
     }
   ],
   "connections": {
@@ -318,7 +384,7 @@
       "main": [
         [
           {
-            "node": "Extract PDF text",
+            "node": "Split PDFs",
             "type": "main",
             "index": 0
           }
@@ -351,7 +417,7 @@
       "main": [
         [
           {
-            "node": "Check invoice",
+            "node": "Past invoices",
             "type": "main",
             "index": 0
           }
@@ -390,6 +456,28 @@
           }
         ],
         []
+      ]
+    },
+    "Split PDFs": {
+      "main": [
+        [
+          {
+            "node": "Extract PDF text",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Past invoices": {
+      "main": [
+        [
+          {
+            "node": "Check invoice",
+            "type": "main",
+            "index": 0
+          }
+        ]
       ]
     }
   },
