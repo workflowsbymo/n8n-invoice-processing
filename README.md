@@ -16,6 +16,7 @@ Restaurant staff often type supplier invoices into a spreadsheet by hand. It is 
 2. The text is pulled out of the PDF.
 3. An AI model reads the text and returns the invoice details as JSON: supplier, invoice number, invoice date, due date, currency, line items, subtotal, VAT and total.
 4. A Code node checks the details with plain rules:
+   - at least one line item was read
    - every line: qty x unit price = amount
    - the line amounts add up to the subtotal
    - subtotal + VAT = total
@@ -65,7 +66,7 @@ Tab "Invoices", row 1:
 
 ## Test results
 
-Tested on 27 Dec 2026 with the published workflow. Four emails, subject "Invoice", each with one PDF from `test-docs/`, were sent to the +invoices address. The workflow was not run manually; the Gmail Trigger picked the emails up on its own.
+Tested on 27 Dec 2026 with the published workflow. Four emails, subject "Invoice", each with one PDF from `test-docs/`, were sent to the +invoices address. The workflow was not run manually; the Gmail Trigger picked the emails up on its own. File 5 was added later the same day, after the line items rule went live, and file 1 was sent again to confirm a normal invoice still passes.
 
 | File | Expected | Status logged | Issues logged | Alert |
 |---|---|---|---|---|
@@ -73,6 +74,7 @@ Tested on 27 Dec 2026 with the published workflow. Four emails, subject "Invoice
 | 2-invoice-harbor-wrong-total.pdf | Needs review | Needs review | Subtotal + tax is 799.2, not the total 849.2 | 1 |
 | 3-price-list-not-an-invoice.pdf | Not an invoice | Not an invoice | none | none |
 | 4-scanned-invoice-no-text.pdf | Needs review | Needs review, supplier and amounts blank | No readable text in the PDF (probably a scan) | 1 |
+| 5-invoice-header-only.pdf | Needs review | Needs review | No line items found | 1 |
 
 Details:
 
@@ -80,12 +82,15 @@ Details:
 - **Harbor Seafood Supply** (file 2): the invoice prints a subtotal of USD 740.00, tax of USD 59.20 and a total due of USD 849.20, which is $50 more than subtotal + tax. The AI copied the total as printed, and the code flagged it.
 - **Price list** (file 3): logged as Not an invoice with no alert.
 - **Scan** (file 4): no readable text, so the code ignored the AI's output. The alert used the file name in its subject because the supplier is blank.
+- **Header only** (file 5): the supplier, dates and totals are readable but the line items are not. The totals add up, so only the missing line items flag it.
 
 ### Found in testing
 
 On a scan with no readable text, the AI still invented a complete invoice (supplier, number, dates, amounts). The code now ignores the AI's output whenever the PDF has no text, so nothing made-up reaches the sheet or the alert.
 
 The prompt also had one currency written into it, so a dollar invoice was labelled NGN. The AI now returns the currency code shown on the document, and the re-test logged USD.
+
+A half-readable invoice, with its header and totals intact but no line items, was first logged as Ready to pay, because the line checks had nothing to check. The code now sends any invoice with no line items to Needs review.
 
 ## Known limit
 
@@ -103,5 +108,5 @@ The maths checks allow a difference of up to 1 unit of currency for rounding, so
 ## Files
 
 - `invoice-processor.json`: the workflow, with credentials and personal details removed
-- `test-docs/`: the four demo PDFs used in the test
+- `test-docs/`: the five demo PDFs used in the test
 - `screenshots/`: the images above
