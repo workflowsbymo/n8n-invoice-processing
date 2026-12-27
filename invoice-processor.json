@@ -66,7 +66,7 @@
       ],
       "parameters": {
         "promptType": "define",
-        "text": "=Read this document and extract invoice data.\nDocument text:\n{{ String($json.text || '').slice(0, 6000) }}\n\nReturn only JSON with these keys:\n{\"is_invoice\": true or false (false for price lists, quotes, receipts, newsletters or anything that is not a bill to pay),\n \"supplier\": \"...\", \"invoice_number\": \"...\", \"invoice_date\": \"YYYY-MM-DD\", \"due_date\": \"YYYY-MM-DD\", \"currency\": \"NGN\",\n \"subtotal\": number, \"tax\": number, \"total\": number,\n \"line_items\": [{\"description\": \"...\", \"qty\": number, \"unit_price\": number, \"amount\": number}]}\nCopy every number exactly as printed in the document. NEVER calculate, correct or round anything, even if the numbers don't add up. Use null for anything the document doesn't show."
+        "text": "=Read this document and extract invoice data.\nDocument text:\n{{ String($json.text || '').slice(0, 6000) }}\n\nReturn only JSON with these keys:\n{\"is_invoice\": true or false (false for price lists, quotes, receipts, newsletters or anything that is not a bill to pay),\n \"supplier\": \"...\", \"invoice_number\": \"...\", \"invoice_date\": \"YYYY-MM-DD\", \"due_date\": \"YYYY-MM-DD\", \"currency\": \"the 3-letter currency code shown in the document, for example USD, EUR or NGN\",\n \"subtotal\": number, \"tax\": number, \"total\": number,\n \"line_items\": [{\"description\": \"...\", \"qty\": number, \"unit_price\": number, \"amount\": number}]}\nCopy every number exactly as printed in the document. NEVER calculate, correct or round anything, even if the numbers don't add up. Use null for anything the document doesn't show."
       }
     },
     {

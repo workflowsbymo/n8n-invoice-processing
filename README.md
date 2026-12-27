@@ -2,17 +2,17 @@
 
 An n8n workflow that reads supplier invoice PDFs from email, checks them, and logs every one to a Google Sheet as **Ready to pay**, **Needs review** or **Not an invoice**. When something needs review, the manager gets an email that names the exact problem.
 
-Built in n8n Cloud for a demo clinic, Bright Smile Dental. The test PDFs in `test-docs/` are demo files; nothing in them is real.
+Built in n8n Cloud and tested for a demo restaurant, Corner Table. The test PDFs in `test-docs/` are demo files; nothing in them is real.
 
 ![Workflow canvas](screenshots/1-workflow-canvas.png)
 
 ## The problem
 
-Clinic staff type supplier invoices into a spreadsheet by hand. It is slow, and when a supplier makes a maths mistake on an invoice, it easily gets paid without anyone noticing.
+Restaurant staff often type supplier invoices into a spreadsheet by hand. It is slow, and when a supplier makes a maths mistake on an invoice, it easily gets paid without anyone noticing.
 
 ## What it does
 
-1. A supplier emails a PDF invoice to the clinic's invoices address.
+1. A supplier emails a PDF invoice to the restaurant's invoices address.
 2. The text is pulled out of the PDF.
 3. An AI model reads the text and returns the invoice details as JSON: supplier, invoice number, invoice date, due date, currency, line items, subtotal, VAT and total.
 4. A Code node checks the details with plain rules:
@@ -41,7 +41,7 @@ Clinic staff type supplier invoices into a spreadsheet by hand. It is slow, and 
 
 The prompt tells the model to copy every number exactly as printed and never to calculate, correct or round anything, even when the numbers don't add up. Its only job is reading.
 
-That matters because a model that "helpfully" fixes a wrong total hides the supplier's mistake. Because the model copies the printed numbers, the Code node sees what the supplier actually wrote, and plain rules decide whether the invoice is safe to pay. In the test below, the model copied the wrong total (84,550) as printed, and the code flagged it.
+That matters because a model that "helpfully" fixes a wrong total hides the supplier's mistake. Because the model copies the printed numbers, the Code node sees what the supplier actually wrote, and plain rules decide whether the invoice is safe to pay. In the test below, the model copied the wrong total (849.20) as printed, and the code flagged it.
 
 ## Sheet columns
 
@@ -65,26 +65,31 @@ Tab "Invoices", row 1:
 
 ## Test results
 
-Tested on 20 Dec 2026 with the published workflow. Four emails, subject "Invoice", each with one PDF from `test-docs/`, were sent to the +invoices address, plus a fifth email with file 1 sent to the normal address. The workflow was not run manually; the Gmail Trigger picked the emails up on its own and handled all four in one run.
+Tested on 27 Dec 2026 with the published workflow. Four emails, subject "Invoice", each with one PDF from `test-docs/`, were sent to the +invoices address. The workflow was not run manually; the Gmail Trigger picked the emails up on its own.
 
 | File | Expected | Status logged | Issues logged | Alert |
 |---|---|---|---|---|
-| 1-invoice-lagosdent.pdf | Ready to pay | Ready to pay | none | none |
-| 2-invoice-mainland-wrong-total.pdf | Needs review | Needs review | Subtotal + tax is 79550, not the total 84550 | 1 |
+| 1-invoice-greenfield.pdf | Ready to pay | Ready to pay | none | none |
+| 2-invoice-harbor-wrong-total.pdf | Needs review | Needs review | Subtotal + tax is 799.2, not the total 849.2 | 1 |
 | 3-price-list-not-an-invoice.pdf | Not an invoice | Not an invoice | none | none |
-| 4-scanned-invoice-no-text.pdf | Needs review | Needs review, no readable text, all fields blank. | No readable text in the PDF (probably a scan) | 1 |
-| File 1 sent to the normal address | Not processed | Not processed | | none |
+| 4-scanned-invoice-no-text.pdf | Needs review | Needs review, supplier and amounts blank | No readable text in the PDF (probably a scan) | 1 |
 
 Details:
 
-- **LagosDent** (file 1): LagosDent Supplies Ltd, LDS-1043, 2026-12-15, due 2027-01-14, subtotal 99000, VAT 7425, total 106425, 3 line items. All checks passed.
-- **Mainland** (file 2): the invoice prints a subtotal of NGN 74,000.00, VAT of NGN 5,550.00 and a total due of NGN 84,550.00, which is NGN 5,000 more than subtotal + VAT. The AI copied the total as 84550, exactly as printed, and the code flagged it.
-- **Price list** (file 3): the AI marked it `is_invoice: false`, so it was logged as Not an invoice with no alert.
-- **Scan** (file 4, re-tested with a new email after the fix below): Needs review, no readable text, all fields blank. The alert fell back to the file name in its subject because the supplier is blank.
+- **Greenfield Foods** (file 1): GF-3051, 2026-12-21, due 2027-01-20, subtotal 648.00, tax 51.84, total 699.84 USD, 3 line items. All checks passed.
+- **Harbor Seafood Supply** (file 2): the invoice prints a subtotal of USD 740.00, tax of USD 59.20 and a total due of USD 849.20, which is $50 more than subtotal + tax. The AI copied the total as printed, and the code flagged it.
+- **Price list** (file 3): logged as Not an invoice with no alert.
+- **Scan** (file 4): no readable text, so the code ignored the AI's output. The alert used the file name in its subject because the supplier is blank.
 
 ### Found in testing
 
 On a scan with no readable text, the AI still invented a complete invoice (supplier, number, dates, amounts). The code now ignores the AI's output whenever the PDF has no text, so nothing made-up reaches the sheet or the alert.
+
+The prompt also had one currency written into it, so a dollar invoice was labelled NGN. The AI now returns the currency code shown on the document, and the re-test logged USD.
+
+## Known limit
+
+The maths checks allow a difference of up to 1 unit of currency for rounding, so a smaller error is not flagged. Change this in the `near` line of `Check invoice`.
 
 ## Screenshots
 
